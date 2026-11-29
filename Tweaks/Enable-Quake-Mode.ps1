@@ -1,21 +1,29 @@
-# Run this script in PowerShell
-# Auto-elevates to Administrator if run as a standard user.
-
-# --- AUTO-ELEVATION BLOCK ---
-$currentPrincipal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
-if (-not $currentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
-    Write-Host "Not running as Administrator. Elevating..." -ForegroundColor Yellow
-    $processInfo = New-Object System.Diagnostics.ProcessStartInfo
-    $processInfo.FileName = "powershell.exe"
-    $processInfo.Arguments = "-File `"$($MyInvocation.MyCommand.Path)`""
-    $processInfo.Verb = "RunAs"
-    $process = [System.Diagnostics.Process]::Start($processInfo)
-    exit
-}
+# Run this script in PowerShell as the user you want Quake Mode for.
+# No elevation needed: everything here is per-user (HKCU + per-user winget installs).
+# Do NOT run elevated under a different admin account, or the startup entry
+# will be written to that account's profile instead of yours.
 
 $registryPath = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
 $name = "WindowsTerminalQuake"
+# '-windowstyle hidden' is intentional: newer Windows Terminal builds forward the
+# console's hide request to the WT window, so the Quake window starts hidden at
+# login and only appears when you press Win+`. This is undocumented behavior.
 $value = "wt.exe -w _quake pwsh -nologo -windowstyle hidden"
+
+function Install-WingetPackage {
+    param([string]$Id, [string]$DisplayName)
+    Write-Host "$DisplayName not found. Installing via Winget..." -ForegroundColor Yellow
+    try {
+        $process = Start-Process -FilePath "winget" -ArgumentList "install --id $Id --source winget --accept-package-agreements --accept-source-agreements" -Wait -PassThru -NoNewWindow
+        if ($process.ExitCode -eq 0) {
+            Write-Host "Successfully installed $DisplayName." -ForegroundColor Green
+        } else {
+            Write-Error "Winget installation of $DisplayName failed with exit code: $($process.ExitCode)"
+        }
+    } catch {
+        Write-Error "Failed to execute Winget: $_"
+    }
+}
 
 # Explanation
 Write-Host "----------------------------------------------------------------" -ForegroundColor Cyan
@@ -23,9 +31,10 @@ Write-Host "                       EXPLANATION                              " -F
 Write-Host "----------------------------------------------------------------" -ForegroundColor Cyan
 Write-Host "This script performs the following:"
 Write-Host "1. Checks if PowerShell 7 is installed. If not, installs it via Winget."
-Write-Host "2. Checks if Windows Terminal is installed. If not, installs it."
-Write-Host "3. Configures Windows Terminal to start in 'Quake Mode' automatically"
-Write-Host "   at user login."
+Write-Host "2. Checks if Windows Terminal is installed. If not, installs it"
+Write-Host "   (it ships with Windows 11, so this is usually skipped)."
+Write-Host "3. Configures Windows Terminal to start in 'Quake Mode' (hidden)"
+Write-Host "   automatically at user login."
 Write-Host ""
 Write-Host "NOTE: This setting is applied ONLY to the current user profile."
 Write-Host ""
@@ -47,38 +56,23 @@ Write-Host "Checking for PowerShell 7..." -ForegroundColor White
 if (Get-Command "pwsh" -ErrorAction SilentlyContinue) {
     Write-Host "PowerShell 7 is already installed." -ForegroundColor Green
 } else {
-    Write-Host "PowerShell 7 not found. Installing via Winget..." -ForegroundColor Yellow
-    try {
-        $process = Start-Process -FilePath "winget" -ArgumentList "install --id Microsoft.PowerShell --source winget --accept-package-agreements --accept-source-agreements" -Wait -PassThru
-        if ($process.ExitCode -eq 0) {
-            Write-Host "Successfully installed PowerShell 7." -ForegroundColor Green
-        } else {
-            Write-Error "Winget installation failed with exit code: $($process.ExitCode)"
-        }
-    } catch {
-        Write-Error "Failed to execute Winget: $_"
-    }
+    Install-WingetPackage -Id "Microsoft.PowerShell" -DisplayName "PowerShell 7"
 }
 
-# 2. Install Windows Terminal (Required for Quake Mode)
+# 2. Install Windows Terminal (Required for Quake Mode; inbox on Windows 11)
 Write-Host "Checking for Windows Terminal..." -ForegroundColor White
 if (Get-Command "wt" -ErrorAction SilentlyContinue) {
     Write-Host "Windows Terminal is already installed." -ForegroundColor Green
 } else {
-    Write-Host "Windows Terminal not found. Installing via Winget..." -ForegroundColor Yellow
-    Start-Process -FilePath "winget" -ArgumentList "install --id Microsoft.WindowsTerminal --source winget --accept-package-agreements --accept-source-agreements" -Wait
+    Install-WingetPackage -Id "Microsoft.WindowsTerminal" -DisplayName "Windows Terminal"
 }
 
-# 3. Configure Startup
-if (-not (Test-Path $registryPath)) {
-    New-Item -Path $registryPath -Force | Out-Null
-}
-
+# 3. Configure Startup (the Run key always exists for a user profile)
 try {
     Set-ItemProperty -Path $registryPath -Name $name -Value $value -Type String -ErrorAction Stop
     Write-Host "Successfully added startup entry for Windows Terminal Quake Mode." -ForegroundColor Green
-    Write-Host "The terminal will start automatically in Quake Mode next time you log in." -ForegroundColor White -BackgroundColor DarkGreen
-    Write-Host "Note: The window will appear at the top of the screen. Press Win+`` to toggle." -ForegroundColor Gray
+    Write-Host "The terminal will start hidden in Quake Mode next time you log in." -ForegroundColor White -BackgroundColor DarkGreen
+    Write-Host "Note: Press Win+`` to toggle the window at the top of the screen." -ForegroundColor Gray
 } catch {
     Write-Error "Failed to set registry value: $_"
 }
