@@ -43,7 +43,7 @@ A collection of PowerShell scripts designed to optimize Windows performance, red
 1. Open **PowerShell** (Run as Administrator).
 2. Navigate to the folder containing these scripts:
    ```powershell
-   cd "path\to\Windows-Tweaks"
+   cd "path\to\Windows-Tweaks\Tweaks"
    ```
 3. Run a script by typing `.\` followed by the filename:
    ```powershell
