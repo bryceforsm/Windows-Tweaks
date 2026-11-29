@@ -13,10 +13,11 @@ if (-not $currentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Adm
     exit
 }
 
-$taskName = "MonthlyDISMAndSFC"
-$runDay = 1
-$runTime = "03:00"
-$taskDescription = "Runs monthly DISM and SFC integrity/repair scans as SYSTEM."
+$taskName = "WeeklyDISMAndSFC"
+$legacyTaskName = "MonthlyDISMAndSFC"
+$runDayOfWeek = [System.DayOfWeek]::Wednesday
+$runTime = "09:00"
+$taskDescription = "Runs weekly DISM and SFC integrity/repair scans as SYSTEM."
 $maintenanceCommand = "dism /online /cleanup-image /restorehealth; sfc /scannow"
 
 # Explanation
@@ -24,17 +25,18 @@ Write-Host "----------------------------------------------------------------" -F
 Write-Host "                       EXPLANATION                              " -ForegroundColor Cyan
 Write-Host "----------------------------------------------------------------" -ForegroundColor Cyan
 Write-Host "This script creates a Scheduled Task that runs DISM and SFC"
-Write-Host "automatically once per month to repair Windows image/system files."
+Write-Host "automatically once per week to repair Windows image/system files."
 Write-Host ""
 Write-Host "Task Name: $taskName"
 Write-Host "Description: $taskDescription"
-Write-Host "Trigger:   Monthly (Day $runDay at $runTime)"
+Write-Host "Trigger:   Weekly ($runDayOfWeek at $runTime)"
 Write-Host "Account:   SYSTEM (highest privileges)"
 Write-Host "Actions:"
 Write-Host "  1. dism /online /cleanup-image /restorehealth"
 Write-Host "  2. sfc /scannow"
 Write-Host ""
 Write-Host "NOTE: This can take a while and may use noticeable CPU/disk resources."
+Write-Host "      If the PC is off at the scheduled time, it runs when next available."
 Write-Host "----------------------------------------------------------------" -ForegroundColor Cyan
 
 # Pause for user to read
@@ -45,26 +47,21 @@ $null = $Host.UI.RawUI.ReadKey("NoEcho,IncludeKeyDown")
 $taskArguments = "-NoProfile -ExecutionPolicy Bypass -Command `"$maintenanceCommand`""
 
 try {
-    $existingTask = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
-    if ($null -ne $existingTask) {
-        Unregister-ScheduledTask -TaskName $taskName -Confirm:$false -ErrorAction Stop
-        Write-Host "Removed existing task: $taskName" -ForegroundColor Yellow
-    }
-
-    if ($runDay -lt 1 -or $runDay -gt 31) {
-        throw "runDay must be between 1 and 31."
+    foreach ($name in @($taskName, $legacyTaskName)) {
+        $existingTask = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
+        if ($null -ne $existingTask) {
+            Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction Stop
+            Write-Host "Removed existing task: $name" -ForegroundColor Yellow
+        }
     }
 
     $runTimeDate = [DateTime]::ParseExact($runTime, 'HH:mm', [System.Globalization.CultureInfo]::InvariantCulture)
     $now = Get-Date
-    $daysInMonth = [DateTime]::DaysInMonth($now.Year, $now.Month)
-    $effectiveDay = [Math]::Min($runDay, $daysInMonth)
-    $startBoundaryDate = Get-Date -Year $now.Year -Month $now.Month -Day $effectiveDay -Hour $runTimeDate.Hour -Minute $runTimeDate.Minute -Second 0
+    $startBoundaryDate = $now.Date.AddHours($runTimeDate.Hour).AddMinutes($runTimeDate.Minute)
+    $daysUntilRun = ([int]$runDayOfWeek - [int]$now.DayOfWeek + 7) % 7
+    $startBoundaryDate = $startBoundaryDate.AddDays($daysUntilRun)
     if ($startBoundaryDate -le $now) {
-        $nextMonth = $now.AddMonths(1)
-        $daysInNextMonth = [DateTime]::DaysInMonth($nextMonth.Year, $nextMonth.Month)
-        $effectiveDay = [Math]::Min($runDay, $daysInNextMonth)
-        $startBoundaryDate = Get-Date -Year $nextMonth.Year -Month $nextMonth.Month -Day $effectiveDay -Hour $runTimeDate.Hour -Minute $runTimeDate.Minute -Second 0
+        $startBoundaryDate = $startBoundaryDate.AddDays(7)
     }
     $startBoundary = $startBoundaryDate.ToString('s')
 
@@ -80,12 +77,13 @@ try {
     $taskDefinition.Principal.LogonType = 5
     $taskDefinition.Principal.RunLevel = 1
 
-    # Monthly trigger: day-of-month and all months.
-    $monthlyTrigger = $taskDefinition.Triggers.Create(4)
-    $monthlyTrigger.StartBoundary = $startBoundary
-    $monthlyTrigger.DaysOfMonth = (1 -shl ($runDay - 1))
-    $monthlyTrigger.MonthsOfYear = 4095
-    $monthlyTrigger.Enabled = $true
+    # Weekly trigger (3 = TASK_TRIGGER_WEEKLY): every week on the chosen day.
+    # DaysOfWeek bitmask: Sunday=1, Monday=2, Tuesday=4, Wednesday=8, ...
+    $weeklyTrigger = $taskDefinition.Triggers.Create(3)
+    $weeklyTrigger.StartBoundary = $startBoundary
+    $weeklyTrigger.DaysOfWeek = (1 -shl [int]$runDayOfWeek)
+    $weeklyTrigger.WeeksInterval = 1
+    $weeklyTrigger.Enabled = $true
 
     $taskAction = $taskDefinition.Actions.Create(0)
     $taskAction.Path = "powershell.exe"
@@ -95,7 +93,7 @@ try {
     $null = $rootFolder.RegisterTaskDefinition($taskName, $taskDefinition, 6, "SYSTEM", $null, 5, $null)
 
     Write-Host "Successfully created Scheduled Task: $taskName" -ForegroundColor Green
-    Write-Host "The task will run monthly and execute DISM then SFC." -ForegroundColor White -BackgroundColor DarkGreen
+    Write-Host "The task will run every $runDayOfWeek at $runTime and execute DISM then SFC." -ForegroundColor White -BackgroundColor DarkGreen
 } catch {
     Write-Error "Failed to create Scheduled Task: $_"
     Write-Host "Ensure you have permissions to create Scheduled Tasks." -ForegroundColor Yellow
